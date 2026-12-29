@@ -1,0 +1,16 @@
+[gd_resource type="Resource" script_class="SquadData" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/data/squad_data.gd" id="1_squad"]
+
+[resource]
+script = ExtResource("1_squad")
+team_name = "West Indies"
+short_name = "WI"
+ovr = 87
+primary = Color(0.45, 0.1, 0.2, 1)
+secondary = Color(0.98, 0.8, 0.1, 1)
+player_names = PackedStringArray("Dario King", "Marcus Reid", "Andre Cole", "Kieron Paul", "Shamar Brooks", "Rovman Chase", "Brandon Knight", "Alzarri Grant", "Jason Holderman", "Nicholas Pooranis", "Evin Lewisford")
+timing = PackedInt32Array(84, 87, 89, 88, 90, 83, 86, 84, 75, 86, 85)
+power = PackedInt32Array(87, 82, 83, 84, 80, 82, 83, 75, 76, 81, 78)
+pace_spin = PackedInt32Array(77, 72, 82, 73, 76, 82, 84, 82, 90, 95, 84)
+control = PackedInt32Array(88, 89, 85, 83, 77, 86, 89, 82, 86, 92, 88)

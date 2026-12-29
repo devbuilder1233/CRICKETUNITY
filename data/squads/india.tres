@@ -1,0 +1,16 @@
+[gd_resource type="Resource" script_class="SquadData" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/data/squad_data.gd" id="1_squad"]
+
+[resource]
+script = ExtResource("1_squad")
+team_name = "India"
+short_name = "IND"
+ovr = 94
+primary = Color(0.08, 0.32, 0.85, 1)
+secondary = Color(1, 0.55, 0.1, 1)
+player_names = PackedStringArray("Aarav Mehta", "Rohan Kapoor", "Vihaan Shah", "Arjun Nair", "Kabir Singh", "Dev Patel", "Ishaan Rao", "Nikhil Verma", "Rahul Bose", "Aditya Kulkarni", "Manav Joshi")
+timing = PackedInt32Array(98, 97, 89, 95, 89, 93, 91, 89, 93, 86, 82)
+power = PackedInt32Array(93, 92, 95, 93, 96, 93, 98, 85, 92, 89, 86)
+pace_spin = PackedInt32Array(90, 92, 90, 84, 88, 81, 81, 89, 89, 98, 90)
+control = PackedInt32Array(87, 89, 92, 84, 90, 85, 98, 98, 95, 93, 90)

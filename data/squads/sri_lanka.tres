@@ -1,0 +1,16 @@
+[gd_resource type="Resource" script_class="SquadData" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/data/squad_data.gd" id="1_squad"]
+
+[resource]
+script = ExtResource("1_squad")
+team_name = "Sri Lanka"
+short_name = "SL"
+ovr = 85
+primary = Color(0.05, 0.15, 0.55, 1)
+secondary = Color(0.98, 0.85, 0.1, 1)
+player_names = PackedStringArray("Kusal Perera", "Dimuth Silva", "Pathum Nissanka", "Charith Fernando", "Dasun Shanaka", "Wanindu Silva", "Maheesh Fernando", "Dushmantha Perera", "Kasun Rajitha", "Avishka Fernando", "Bhanuka Silva")
+timing = PackedInt32Array(80, 82, 85, 91, 84, 84, 82, 85, 81, 77, 83)
+power = PackedInt32Array(79, 80, 82, 88, 86, 91, 81, 74, 81, 78, 80)
+pace_spin = PackedInt32Array(75, 74, 80, 75, 82, 83, 80, 86, 80, 80, 87)
+control = PackedInt32Array(85, 77, 86, 85, 86, 87, 87, 86, 85, 86, 84)

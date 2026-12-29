@@ -1,0 +1,16 @@
+[gd_resource type="Resource" script_class="SquadData" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/data/squad_data.gd" id="1_squad"]
+
+[resource]
+script = ExtResource("1_squad")
+team_name = "Australia"
+short_name = "AUS"
+ovr = 93
+primary = Color(0.98, 0.8, 0.1, 1)
+secondary = Color(0.05, 0.35, 0.15, 1)
+player_names = PackedStringArray("Jack Turner", "Liam Carter", "Noah Hughes", "Ethan Wright", "Lucas Reid", "Mason Cole", "Oliver Nash", "Henry Doyle", "Leo Barrett", "Max Sullivan", "Ryan Pierce")
+timing = PackedInt32Array(87, 97, 97, 98, 93, 84, 93, 81, 82, 93, 82)
+power = PackedInt32Array(91, 82, 94, 90, 92, 86, 97, 88, 89, 93, 90)
+pace_spin = PackedInt32Array(89, 86, 88, 88, 91, 90, 79, 89, 90, 89, 92)
+control = PackedInt32Array(84, 82, 87, 92, 94, 87, 98, 94, 98, 92, 95)
