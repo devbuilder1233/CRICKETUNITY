@@ -1,5 +1,5 @@
 extends Node3D
-## Cricket Unity Godot v1.0 - portrait World Cup cricket.
+## Cricket Unity Godot v1.1 - portrait World Cup cricket.
 ## Menu -> mode -> team -> toss -> bat/bowl innings -> result -> rewards.
 ## Match HUD keeps the top 65% clear; all controls live in the bottom 35%.
 
@@ -44,6 +44,8 @@ var signature_choice := ""
 var tactics := "Balanced"
 var pending_outcome: Dictionary = {}
 var qte_kind := ""
+var qte_meter: ProgressBar
+var ball_contact := false  # guard stopped the ball at bat/stumps this delivery
 var qte_timer := 0.0
 var run_stage := 0
 var run_timer := 0.0
@@ -199,7 +201,7 @@ func show_menu() -> void:
 	var d := SaveManager.data
 	screen_box.add_child(spacer(70))
 	screen_box.add_child(lbl("CRICKET UNITY", 64, GOLD))
-	screen_box.add_child(lbl("WORLD CUP  •  v1.0", 34))
+	screen_box.add_child(lbl("WORLD CUP  •  v1.1", 34))
 	screen_box.add_child(lbl("Coins %d    Level %d    Streak %d day(s)" %
 		[int(d.coins), int(d.level), int(d.streak.count)], 26, Color(0.85, 0.92, 1)))
 	screen_box.add_child(spacer(16))
@@ -511,6 +513,8 @@ func next_ball() -> void:
 	stadium.main_cam.current = true
 	Engine.time_scale = 1.0
 	stadium.trail.emitting = false
+	stadium.trail.clear()
+	ball_contact = false
 	stadium.ball.position = Vector3(0.4, 1.4, -9.4)
 	stadium.bowler.position = Vector3(0.5, 0, -13.5)
 	var plan_zone := ""
@@ -577,6 +581,9 @@ func start_delivery() -> void:
 	ball_from = Vector3(0.4, 2.0, -9.7)
 	ball_to = Vector3(clampf(float(plan.line) + ball_swing * 0.35, -0.8, 0.8), 0.75, 9.1)
 	ball_t = 0.0
+	ball_contact = false
+	stadium.trail.clear()
+	stadium.trail.emitting = true  # delivery phase: trail on
 	match_state = "bat_incoming"
 	audio.play("whoosh")
 
@@ -600,12 +607,7 @@ func play_shot(angle_deg: float, defend: bool = false) -> void:
 	finish_ball(out)
 
 func shot_name(angle_deg: float) -> String:
-	var zone := AdaptiveAI.zone_of_angle(angle_deg)
-	match zone:
-		"off_side": return "Cover Drive"
-		"leg_side": return "Pull" if footwork == "BACK" else "Sweep"
-		"behind": return "Scoop"
-		_: return "Straight Drive"
+	return str(BattingController.shot_for_angle(angle_deg, footwork).shot)
 
 func animate_bat_swing(angle_deg: float) -> void:
 	var pivot := stadium.bat_pivot
@@ -710,6 +712,9 @@ func deliver_ball(swing_input: float) -> void:
 	ball_swing = swing_input
 	ball_dur = 0.9
 	ball_t = 0.0
+	ball_contact = false
+	stadium.trail.clear()
+	stadium.trail.emitting = true  # delivery phase: trail on
 	match_state = "bowl_flight"
 	pending_outcome = out
 	var tw := create_tween()
@@ -752,9 +757,10 @@ func start_qte(kind: String) -> void:
 		meter.min_value = 0; meter.max_value = 100; meter.value = 0
 		meter.custom_minimum_size = Vector2(0, 44)
 		meter.name = "qte_meter"
+		qte_meter = meter
 		controls_box.add_child(meter)
 		controls_box.add_child(btn("THROW!", func() -> void:
-			var m := controls_box.get_node_or_null("qte_meter") as ProgressBar
+			var m := qte_meter
 			resolve_qte(m != null and m.value >= 42.0 and m.value <= 68.0),
 			Color(0.8, 0.25, 0.12), 100, 38))
 
@@ -792,7 +798,9 @@ func animate_outcome(out: Dictionary) -> void:
 		dest = Vector3(sin(angle) * 16.0, 0.4, 9.0 - cos(angle) * 14.0)
 	elif not bool(out.wicket):
 		dest = Vector3(randf_range(-2, 2), 0.3, 12.0)
-	stadium.trail.emitting = runs >= 4
+	stadium.trail.emitting = runs >= 4  # boundary phase keeps the trail
+	if runs >= 1 and runs <= 3 and not bool(out.wicket):
+		_animate_fielder_chase(dest)
 	var tw := create_tween()
 	tw.tween_property(stadium.ball, "position", dest, 0.85).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	if runs >= 4:
@@ -804,6 +812,22 @@ func animate_outcome(out: Dictionary) -> void:
 		tw.tween_callback(start_run_chance)
 	else:
 		tw.tween_callback(func() -> void: apply_and_continue(out))
+
+func _animate_fielder_chase(dest: Vector3) -> void:
+	# Nearest fielder chases the intercept point; dives if it will pass him.
+	var idx := FieldingAI.nearest_fielder(stadium.fielders, dest)
+	if idx < 0:
+		return
+	var f := stadium.fielders[idx]
+	var vel := (dest - stadium.ball.position)
+	vel.y = 0.0
+	var target := FieldingAI.intercept_point(f.position, dest, vel.normalized() * 9.0)
+	var dive := FieldingAI.should_dive(f.position, dest, vel)
+	var tw := create_tween()
+	tw.tween_property(f, "position", target, 0.8).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	if dive:
+		tw.parallel().tween_property(f, "rotation:x", -1.25, 0.45)
+		tw.tween_property(f, "rotation:x", 0.0, 0.5)
 
 func start_run_chance() -> void:
 	match_state = "run_chance"
@@ -835,6 +859,7 @@ func finish_run(dived: bool) -> void:
 
 func apply_and_continue(out: Dictionary) -> void:
 	stadium.trail.emitting = false
+	stadium.trail.clear()
 	var ev := GameManager.apply_ball(out)
 	update_hud()
 	if str(ev.banner) != "":
@@ -924,6 +949,13 @@ func _process(delta: float) -> void:
 			pos.y += sin(f * PI) * 0.5 - f * f * 0.4
 			if f > 0.72:
 				pos.y = maxf(pos.y, 0.35 + (f - 0.72) * 2.2)  # bounce up
+			if ball_contact:
+				pos = stadium.ball.position  # held at bat/stumps contact
+			elif stadium.ball_guard.sweep(stadium.ball.position, pos):
+				# Anti-tunneling: cast_motion_into sub-steps caught the
+				# bat/stumps; clamp to contact instead of passing through.
+				ball_contact = true
+				pos = stadium.ball_guard.contact_point
 			stadium.ball.position = pos
 			if match_state == "bat_incoming" and ball_t > ball_dur + 0.28:
 				play_shot(0.0, false)  # no shot offered: beaten
@@ -935,7 +967,7 @@ func _process(delta: float) -> void:
 				stop_ring()
 		"qte":
 			qte_timer -= delta
-			var m := controls_box.get_node_or_null("qte_meter") as ProgressBar
+			var m := qte_meter
 			if m:
 				m.value = clampf((1.5 - qte_timer) / 1.5 * 100.0, 0, 100)
 			if qte_timer <= 0.0:
@@ -1240,6 +1272,16 @@ func _handle_shot_args() -> void:
 			pending_mode = "quick5"
 			GameManager.ai_team = GameManager.squad_by_name("India")
 			begin_match(shot != "bowling")
+			if shot == "batting":
+				# Freeze a live delivery mid-flight so the trail shows.
+				start_delivery()
+				ball_dur = 4.0  # slow-mo freeze so trail + controls show
+				ball_t = 2.3
+				stadium.ball.position = Vector3(0.25, 1.15, 1.2)
+				stadium.trail.emitting = true
+			if shot == "bowling":
+				stadium.ball.position = Vector3(0.4, 1.4, -9.4)
+				stadium.trail.emitting = false
 			if shot == "scorecard":
 				GameManager.wagon = [{"angle": 20, "runs": 4}, {"angle": 80, "runs": 6},
 					{"angle": 265, "runs": 4}, {"angle": 340, "runs": 2}, {"angle": 120, "runs": 1}]

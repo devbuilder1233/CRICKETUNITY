@@ -86,10 +86,10 @@ func player_batting() -> bool:
 	return (innings == 1) == player_bats_first
 
 func balls_left() -> int:
-	return overs_total * 6 - balls_bowled
+	return MatchRulesEngine.balls_left(overs_total, balls_bowled)
 
 func overs_text() -> String:
-	return "%d.%d" % [balls_bowled / 6, balls_bowled % 6]
+	return MatchRulesEngine.overs_text(balls_bowled)
 
 func required_rate() -> float:
 	if target <= 0 or balls_left() <= 0:
@@ -159,10 +159,7 @@ func _push12(arr: Array, v: Variant) -> void:
 
 ## Timing tiers from absolute timing error (seconds) vs sweet-spot window.
 static func timing_tier(error: float, sweet: float) -> String:
-	if error <= sweet * 0.45: return "SweetSpot"
-	if error <= sweet: return "Perfect"
-	if error <= sweet * 2.1: return "Good"
-	return "Miss-Edge"
+	return BattingController.timing_tier(error, sweet)
 
 ## Resolve a player batting shot. angle_deg: 0 straight, 90 off side, 270 leg.
 func resolve_batting(shot: String, angle_deg: float, timing_error: float,
@@ -179,9 +176,10 @@ func resolve_batting(shot: String, angle_deg: float, timing_error: float,
 	var plugged := bool(plan.adapt) and str(plan.fielder_zone) == zone
 	var m := BallPhysics.pitch_modifiers(pitch)
 	var power := clampi(player_team.stat(player_team.power, striker) + int(up.power) + int(bat.power), 60, 99)
-	var quality: float = {"SweetSpot": 1.0, "Perfect": 0.85, "Good": 0.55, "Miss-Edge": 0.18}[tier]
-	var exit_v := BallPhysics.exit_velocity(quality, power, lofted)
-	var range_m := BallPhysics.shot_range(exit_v, 32.0 if lofted else 9.0)
+	var quality := BattingController.contact_quality(tier, 0.0)
+	var launch := BattingController.launch(quality, power, lofted)
+	var exit_v := float(launch.exit_velocity)
+	var range_m := float(launch.range)
 	var out := {"tier": tier, "runs": 0, "wicket": false, "extra": "", "legal": true,
 		"angle": angle_deg, "shot": shot, "exit_velocity": exit_v, "range": range_m,
 		"catch_chance": false, "commentary": ""}
@@ -203,11 +201,12 @@ func resolve_batting(shot: String, angle_deg: float, timing_error: float,
 		if lofted and roll < 0.30:
 			out.catch_chance = true
 			out.commentary = "Skied it... fielder under it!"
-		elif range_m > 62.0 and not plugged:
-			out.runs = 4
-		elif plugged and roll < 0.6:
-			out.runs = 1
-			out.commentary = "Cut off! They plugged that gap."
+		elif range_m > 62.0:
+			# Boundary rider may save it (FieldingAI), plugged gap helps.
+			var save := FieldingAI.boundary_save(range_m, "Boundary" if plugged else "Balanced", plugged, roll)
+			out.runs = int(save.runs)
+			if bool(save.saved):
+				out.commentary = "Cut off at the rope! Saved the boundary."
 		else:
 			out.runs = 1 if roll < 0.55 else 2
 	elif tier == "Perfect":
@@ -243,17 +242,17 @@ func resolve_bowling(length: String, accuracy: float, swing_input: float,
 	var pace := clampi(player_team.stat(player_team.pace_spin, bowler_idx) + int(up.pace_spin), 60, 99)
 	var ai_timing := ai_team.stat(ai_team.timing, striker)
 	var plan := AdaptiveAI.batting_plan(last12_bowling_lengths, stage)
+	var spec := BowlingController.delivery_spec(length, pace, swing_input,
+		signature, pitch, stamina)
 	var out := {"runs": 0, "wicket": false, "extra": "", "legal": true,
 		"length": length, "catch_chance": false, "runout_chance": false,
-		"commentary": "", "pace_kph": 118.0 + float(pace - 60) * 0.55}
+		"commentary": "", "pace_kph": float(spec.pace_kph),
+		"bounce_height": float(spec.bounce_height), "spin": bool(spec.spin)}
 	if accuracy < 0.25:
-		# Missed the ring badly: wide or no-ball.
-		if rng.randf() < 0.5:
-			out.extra = "Wide"; out.runs = 1; out.legal = false
-			out.commentary = "Wide ball."
-		else:
-			out.extra = "NoBall"; out.runs = 1; out.legal = false
-			out.commentary = "No ball! Free hit next."
+		# Missed the ring badly: judged by the crease/wide rules, not chance.
+		var judged := BowlingController.judge_extra(accuracy, swing_input)
+		out.extra = str(judged.extra); out.runs = 1; out.legal = false
+		out.commentary = "Wide ball." if out.extra == "Wide" else "No ball! Free hit next."
 		return out
 	var quality := accuracy * 0.65 + clampf(absf(swing_input), 0.0, 1.0) * 0.2 \
 		+ float(pace - 60) / 39.0 * 0.25
@@ -275,9 +274,11 @@ func resolve_bowling(length: String, accuracy: float, swing_input: float,
 	elif quality < 0.38:
 		out.runs = 6 if roll < 0.3 else 4
 		out.commentary = "Punished! " + ("Premeditated footwork pays off." if plan.adapt else "Too easy to hit.")
-		if tactics == "Boundary" and out.runs == 4 and roll < 0.5:
-			out.runs = 1
-			out.commentary = "Boundary riders cut it off."
+		if out.runs == 4:
+			var save := FieldingAI.boundary_save(46.0, tactics, false, rng.randf())
+			if bool(save.saved):
+				out.runs = int(save.runs)
+				out.commentary = "Boundary riders cut it off."
 	else:
 		out.runs = [0, 1, 1, 2][rng.randi() % 4]
 		if out.runs == 0:
@@ -345,29 +346,28 @@ func apply_ball(out: Dictionary) -> Dictionary:
 	if commentary.size() > 8:
 		commentary.pop_back()
 	# Free hit bookkeeping
+	free_hit = MatchRulesEngine.next_free_hit(free_hit, extra, legal)
 	if extra == "NoBall":
-		free_hit = true
 		ev.banner = "FREE HIT"
-	elif legal:
-		free_hit = false
 	if runs == 6: ev.banner = "SIX"
 	elif runs == 4: ev.banner = "FOUR"
 	# Over change
-	if legal and balls_bowled % 6 == 0 and balls_bowled > 0:
+	if legal and MatchRulesEngine.is_over_complete(balls_bowled):
 		this_over.clear()
 		var t2 := striker; striker = non_striker; non_striker = t2
 		bowler_idx = 10 if bowler_idx != 10 else 9
 		stamina = clampf(stamina + 18.0, 0.0, 100.0)
 	# Innings / match end
-	var chase_done := target > 0 and score >= target
-	if wickets >= wickets_total or balls_bowled >= overs_total * 6 or chase_done:
+	if MatchRulesEngine.innings_over(wickets, wickets_total, balls_bowled,
+			overs_total, score, target):
 		ev.innings_over = true
 		var batting_name := (player_team if player_batting() else ai_team).team_name
 		innings_scores.append({"team": batting_name, "score": score,
 			"wickets": wickets, "overs": overs_text()})
-		if innings == 1:
-			target = score + 1
-			innings = 2
+		var trans := MatchRulesEngine.innings_transition(innings, score)
+		if bool(trans.swap):
+			target = int(trans.target)
+			innings = int(trans.next_innings)
 			_reset_innings()
 		else:
 			match_over = true

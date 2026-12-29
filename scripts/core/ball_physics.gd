@@ -31,6 +31,10 @@ static func simulate_delivery(release: Vector3, velocity: Vector3, omega: Vector
 	var pos := release
 	var vel := velocity * float(m.pace)
 	var dt := 0.016
+	# Sub-step so a 140+ km/h ball (~39 m/s) never moves more than ~9 cm
+	# per integration step and cannot tunnel through the pitch/bat plane.
+	var sub := maxi(1, int(ceil(vel.length() * dt / 0.09)))
+	var sdt := dt / float(sub)
 	var points: Array[Vector3] = [pos]
 	var bounced := false
 	var bounce_height := 0.0
@@ -38,19 +42,20 @@ static func simulate_delivery(release: Vector3, velocity: Vector3, omega: Vector
 	var rng := RandomNumberGenerator.new()
 	rng.seed = int(release.x * 1000.0) + steps
 	for i in steps:
-		var accel := Vector3(0, -GRAVITY, 0) + magnus_accel(omega, vel)
-		vel += accel * dt
-		pos += vel * dt
-		if not bounced and pos.y <= 0.11:
-			pos.y = 0.11
-			bounced = true
-			vel.y = absf(vel.y) * 0.62 * float(m.bounce)
-			vel.z *= 0.86
-			# Seam deviation off the pitch + spin turn after bouncing.
-			seam_kick = rng.randf_range(-1.0, 1.0) * 0.55 * float(m.seam)
-			vel.x += seam_kick + omega.x * 0.012 * float(m.spin)
-		if bounced:
-			bounce_height = maxf(bounce_height, pos.y)
+		for s in sub:
+			var accel := Vector3(0, -GRAVITY, 0) + magnus_accel(omega, vel)
+			vel += accel * sdt
+			pos += vel * sdt
+			if not bounced and pos.y <= 0.11:
+				pos.y = 0.11
+				bounced = true
+				vel.y = absf(vel.y) * 0.62 * float(m.bounce)
+				vel.z *= 0.86
+				# Seam deviation off the pitch + spin turn after bouncing.
+				seam_kick = rng.randf_range(-1.0, 1.0) * 0.55 * float(m.seam)
+				vel.x += seam_kick + omega.x * 0.012 * float(m.spin)
+			if bounced:
+				bounce_height = maxf(bounce_height, pos.y)
 		points.append(pos)
 	return {"points": points, "deviation": pos.x - release.x,
 		"bounce_height": bounce_height, "seam_kick": seam_kick, "end": pos}

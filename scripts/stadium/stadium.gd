@@ -34,7 +34,10 @@ var bowler: Node3D
 var keeper: Node3D
 var fielders: Array[Node3D] = []
 var bat_pivot: Node3D
-var trail: GPUParticles3D
+var trail: Trail3D  # built-in Godot 4.8 Trail3D, one pooled instance reused all match
+var ball_guard: BallCollisionGuard
+var bat_body: StaticBody3D
+var stumps_body: StaticBody3D
 var replay_cam: Camera3D
 var main_cam: Camera3D
 var quality := "Medium"
@@ -44,7 +47,16 @@ const FIELD_BASE := [  # x, z around the ground
 	Vector2(9, -8), Vector2(-9, -8), Vector2(24, -14), Vector2(-24, -14),
 	Vector2(4, 24)]
 
+# Shared material/mesh caches: one resource per colour/shape instead of a
+# fresh material+mesh per box/cylinder (fewer state changes on ARM64).
+var _mat_cache := {}
+var _unit_box: BoxMesh
+var _unit_cyl: CylinderMesh
+
 func _mat(c: Color, rough: float = 0.9, emission: float = 0.0) -> StandardMaterial3D:
+	var key := "%s|%.2f|%.2f" % [c.to_html(), rough, emission]
+	if _mat_cache.has(key):
+		return _mat_cache[key]
 	var m := StandardMaterial3D.new()
 	m.albedo_color = c
 	m.roughness = rough
@@ -52,27 +64,32 @@ func _mat(c: Color, rough: float = 0.9, emission: float = 0.0) -> StandardMateri
 		m.emission_enabled = true
 		m.emission = c
 		m.emission_energy_multiplier = emission
+	_mat_cache[key] = m
 	return m
 
 func _box(parent: Node, pos: Vector3, size: Vector3, c: Color, emission: float = 0.0) -> MeshInstance3D:
+	if _unit_box == null:
+		_unit_box = BoxMesh.new()
+		_unit_box.size = Vector3.ONE
 	var mi := MeshInstance3D.new()
-	var mesh := BoxMesh.new()
-	mesh.size = size
-	mesh.material = _mat(c, 0.9, emission)
-	mi.mesh = mesh
+	mi.mesh = _unit_box
+	mi.material_override = _mat(c, 0.9, emission)
+	mi.scale = size
 	mi.position = pos
 	parent.add_child(mi)
 	return mi
 
 func _cyl(parent: Node, pos: Vector3, radius: float, height: float, c: Color) -> MeshInstance3D:
+	if _unit_cyl == null:
+		_unit_cyl = CylinderMesh.new()
+		_unit_cyl.top_radius = 1.0
+		_unit_cyl.bottom_radius = 1.0
+		_unit_cyl.height = 1.0
+		_unit_cyl.radial_segments = 14
 	var mi := MeshInstance3D.new()
-	var mesh := CylinderMesh.new()
-	mesh.top_radius = radius
-	mesh.bottom_radius = radius
-	mesh.height = height
-	mesh.radial_segments = 20
-	mesh.material = _mat(c)
-	mi.mesh = mesh
+	mi.mesh = _unit_cyl
+	mi.material_override = _mat(c)
+	mi.scale = Vector3(radius, height, radius)
 	mi.position = pos
 	parent.add_child(mi)
 	return mi
@@ -93,8 +110,8 @@ func _build_environment() -> void:
 	sun = DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-52, -28, 0)
 	sun.shadow_enabled = quality != "Low"
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
-	sun.directional_shadow_max_distance = 90.0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	sun.directional_shadow_max_distance = 65.0
 	sun.light_energy = 1.15
 	add_child(sun)
 	env = WorldEnvironment.new()
@@ -240,30 +257,27 @@ func _build_ball_and_coin() -> void:
 	ball.mesh = sm
 	ball.position = Vector3(0.4, 1.4, -9.4)
 	add_child(ball)
-	trail = GPUParticles3D.new()
-	trail.amount = 42
-	trail.lifetime = 0.45
-	trail.local_coords = false
-	var pm := ParticleProcessMaterial.new()
-	pm.direction = Vector3.ZERO
-	pm.spread = 0.0
-	pm.initial_velocity_min = 0.0
-	pm.initial_velocity_max = 0.0
-	pm.gravity = Vector3.ZERO
-	pm.scale_min = 0.05
-	pm.scale_max = 0.11
-	pm.color = Color(1, 0.85, 0.25, 0.9)
-	trail.process_material = pm
-	var quad := QuadMesh.new()
-	quad.size = Vector2(0.16, 0.16)
-	var qm := StandardMaterial3D.new()
-	qm.shading_mode = StandardMaterial3D.SHADING_MODE_UNSHADED
-	qm.albedo_color = Color(1, 0.85, 0.25)
-	qm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
-	quad.material = qm
-	trail.draw_pass_1 = quad
+	# Built-in Trail3D (Godot 4.8): single pooled instance, emitting is
+	# toggled by delivery phase from main.gd (on in flight, off otherwise).
+	trail = Trail3D.new()
+	trail.name = "BallTrail"
+	trail.lifetime = 0.38
+	trail.width = 0.22
+	trail.min_section_length = 0.06
+	trail.color = Color(1, 0.85, 0.25, 0.85)
+	trail.material_mode = Trail3D.MATERIAL_MODE_ADD
+	trail.mesh_alignment = Trail3D.MESH_ALIGNMENT_BILLBOARD
 	trail.emitting = false
 	ball.add_child(trail)
+	# Anti-tunneling collision: bat blade + stumps as static bodies on
+	# layer 2, swept by BallCollisionGuard.cast_motion_into sub-steps.
+	bat_body = BallCollisionGuard.make_static_box(self,
+		Vector3(0.13, 0.62, 8.92), Vector3(0.42, 1.15, 0.14), "BatBody")
+	stumps_body = BallCollisionGuard.make_static_box(self,
+		Vector3(0, 0.36, 10.06), Vector3(0.34, 0.72, 0.12), "StumpsBody")
+	ball_guard = BallCollisionGuard.new()
+	ball_guard.name = "BallCollisionGuard"
+	add_child(ball_guard)
 	coin = MeshInstance3D.new()
 	var cm := CylinderMesh.new()
 	cm.top_radius = 0.85

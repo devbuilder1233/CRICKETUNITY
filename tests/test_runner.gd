@@ -27,6 +27,8 @@ func _ready() -> void:
 	_test_match_sim(gm)
 	_test_save(sm)
 	_test_progression(gm, sm)
+	_test_controllers(gm)
+	await _test_anti_tunneling()
 	sm.data = backup
 	sm.save_data()
 	print("TESTS: %d passed, %d failed" % [passed, failed])
@@ -191,3 +193,115 @@ func _test_progression(gm: Node, _sm: Node) -> void:
 	t2 = GameManager.next_stage(t2, false)
 	t2 = GameManager.next_stage(t2, true)
 	check(str(t2.stage) == "eliminated", "1 group win -> eliminated")
+
+
+func _test_controllers(gm: Node) -> void:
+	# BowlingController: pace/spin variation, bounce, crease no-ball.
+	var fast := BowlingController.delivery_spec("bouncer", 95, 0.8, "", "Green Seam", 100.0)
+	var slow := BowlingController.delivery_spec("yorker", 95, 0.0, "Knuckleball", "Green Seam", 100.0)
+	check(float(fast.pace_kph) > float(slow.pace_kph), "bouncer quicker than knuckleball")
+	var spin := BowlingController.delivery_spec("good", 90, 0.5, "Googly", "Dusty Spin", 100.0)
+	check(bool(spin.spin) and float(spin.pace_kph) < float(fast.pace_kph), "spin slower than pace")
+	check(float(fast.bounce_height) > 0.0, "delivery bounces")
+	check(BowlingController.is_no_ball(BowlingController.CREASE_Z + 0.2), "overstep = no-ball")
+	check(not BowlingController.is_no_ball(BowlingController.CREASE_Z - 0.2), "behind crease legal")
+	check(str(BowlingController.judge_extra(0.05, 0.0).extra) == "NoBall", "missed ring oversteps")
+	check(str(BowlingController.judge_extra(0.9, 0.0).extra) == "", "good ring legal")
+	check(BowlingController.is_wide(1.4) and not BowlingController.is_wide(0.4), "wide line")
+	# BattingController: sweet spot vs edge, aim, lofted vs grounded.
+	check(BattingController.timing_tier(0.01, 0.08) == "SweetSpot", "bat sweet tier")
+	check(BattingController.contact_quality("SweetSpot", 0.0) >
+		BattingController.contact_quality("Miss-Edge", 0.35), "sweet beats edge contact")
+	check(BattingController.is_edge("Good", 0.4), "far line = edge")
+	check(not BattingController.is_edge("SweetSpot", 0.0), "middle = not edge")
+	check(str(BattingController.shot_for_angle(90, "FRONT").shot) == "Cover Drive", "aim off side")
+	check(str(BattingController.shot_for_angle(270, "BACK").shot) == "Pull", "aim leg back foot")
+	check(float(BattingController.launch(1.0, 95, true).range) >
+		float(BattingController.launch(1.0, 95, false).range), "lofted carries further")
+	# FieldingAI: intercept leads ball, dive, throw, boundary save.
+	var ip := FieldingAI.intercept_point(Vector3(20, 0, 10), Vector3(24, 0, 6), Vector3(8, 0, -4))
+	check(ip.x > 24.0 and Vector2(ip.x, ip.z).length() <= 42.01, "intercept leads + inside rope")
+	check(FieldingAI.should_dive(Vector3(0, 0, 0), Vector3(1.8, 0, 0.4), Vector3(0, 0, 10)), "dive when passing")
+	check(not FieldingAI.should_dive(Vector3(0, 0, 0), Vector3(9, 0, 0), Vector3(10, 0, 0)), "no dive too far")
+	var thr := FieldingAI.throw_to_stumps(Vector3(15, 0, 0))
+	check(float(thr.hit_chance) > 0.1 and float(thr.flight_time) > 0.3, "throw to stumps")
+	check(bool(FieldingAI.boundary_save(46.0, "Boundary", true, 0.05).saved), "boundary save plugged")
+	check(int(FieldingAI.boundary_save(46.0, "Attacking", false, 0.99).runs) == 4, "no save = four")
+	# MatchRulesEngine: overs/extras/swap/chase win-loss-tie/free hit.
+	check(MatchRulesEngine.is_legal("") and not MatchRulesEngine.is_legal("Wide"), "legal ball rule")
+	check(MatchRulesEngine.is_over_complete(12) and not MatchRulesEngine.is_over_complete(11), "over complete")
+	check(MatchRulesEngine.overs_text(17) == "2.5", "overs text")
+	check(MatchRulesEngine.innings_over(10, 10, 20, 5, 80, 0), "all out ends innings")
+	check(MatchRulesEngine.innings_over(2, 10, 30, 5, 80, 0), "overs end innings")
+	check(MatchRulesEngine.innings_over(2, 10, 20, 5, 101, 101), "target ends chase")
+	check(not MatchRulesEngine.innings_over(2, 10, 20, 5, 90, 101), "chase continues")
+	var tr := MatchRulesEngine.innings_transition(1, 120)
+	check(bool(tr.swap) and int(tr.target) == 121 and int(tr.next_innings) == 2, "innings swap + target")
+	check(bool(MatchRulesEngine.innings_transition(2, 121).match_over), "second innings ends match")
+	check(str(MatchRulesEngine.chase_result(120, 121, 4, 10).result) == "win", "chase win")
+	check(int(MatchRulesEngine.chase_result(120, 121, 4, 10).margin_wickets) == 6, "win margin wickets")
+	check(str(MatchRulesEngine.chase_result(120, 119, 10, 10).result) == "loss", "chase loss")
+	check(str(MatchRulesEngine.chase_result(120, 120, 10, 10).result) == "tie", "chase tie")
+	check(MatchRulesEngine.next_free_hit(false, "NoBall", false), "free hit after no-ball")
+	check(not MatchRulesEngine.next_free_hit(true, "", true), "free hit spent on legal ball")
+	check(MatchRulesEngine.next_free_hit(true, "Wide", false), "wide keeps free hit")
+	# Full chase through GameManager: innings swap then chase win.
+	var pak: SquadData = gm.squad_by_name("Pakistan")
+	var ind: SquadData = gm.squad_by_name("India")
+	gm.start_match("quick2", pak, ind, true, "group", "Flat Track", false)
+	for i in 12:
+		gm.apply_ball({"runs": 1, "wicket": false, "extra": "", "legal": true, "commentary": "1", "angle": 0.0})
+	check(gm.innings == 2 and gm.target == 13 and not gm.player_batting(), "gm innings swap")
+	gm.apply_ball({"runs": 6, "wicket": false, "extra": "", "legal": true, "commentary": "6", "angle": 0.0})
+	gm.apply_ball({"runs": 6, "wicket": false, "extra": "", "legal": true, "commentary": "6", "angle": 0.0})
+	check(not gm.match_over, "chase not done at 12/13")
+	gm.apply_ball({"runs": 1, "wicket": false, "extra": "", "legal": true, "commentary": "1", "angle": 0.0})
+	check(gm.match_over, "chase win ends match")
+
+func _test_anti_tunneling() -> void:
+	# Real physics: bat + stumps bodies, guard sweeps 140-160 km/h
+	# deliveries in single 60 Hz frame steps at many angles/lines.
+	# Zero may pass the bat plane (z=8.92) without a contact.
+	var holder := Node3D.new()
+	add_child(holder)
+	BallCollisionGuard.make_static_box(holder, Vector3(0.13, 0.62, 8.92),
+		Vector3(0.42, 1.15, 0.14), "BatBody")
+	BallCollisionGuard.make_static_box(holder, Vector3(0, 0.36, 10.06),
+		Vector3(0.34, 0.72, 0.12), "StumpsBody")
+	var guard := BallCollisionGuard.new()
+	holder.add_child(guard)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	var tunnels := 0
+	var contacts := 0
+	var trials := 0
+	for kph in [140.0, 150.0, 160.0]:
+		var step: float = float(kph) / 3.6 / 60.0  # metres per 60 Hz frame
+		for line_x in [-0.05, 0.05, 0.13, 0.21, 0.31]:
+			for height in [0.25, 0.62, 1.0]:
+				for phase in [0.0, 0.37, 0.71]:
+					trials += 1
+					var pos := Vector3(float(line_x), float(height), 8.92 - step * (2.0 + float(phase)))
+					var crossed := false
+					for f in 6:
+						var nxt := pos + Vector3(0, 0, step)
+						if guard.sweep(pos, nxt):
+							contacts += 1
+							if guard.contact_point.z > 8.92 + 0.07:
+								tunnels += 1
+							crossed = true
+							break
+						pos = nxt
+						if pos.z > 8.92 + 0.07:
+							tunnels += 1
+							crossed = true
+							break
+					check(crossed, "delivery resolved kph=%d" % int(kph))
+	check(contacts == trials, "every fast delivery contacts bat (%d/%d)" % [contacts, trials])
+	check(tunnels == 0, "zero tunneling at 140-160 km/h")
+	# A ball wide of the bat must NOT register a phantom contact.
+	check(not guard.sweep(Vector3(1.6, 0.62, 8.2), Vector3(1.6, 0.62, 9.6)), "wide ball no contact")
+	# Sub-stepping actually engages at pace.
+	guard.sweep(Vector3(0.13, 0.62, 8.0), Vector3(0.13, 0.62, 8.74))
+	check(guard.sub_steps_used >= 8, "sub-steps engage at 160 km/h step")
+	holder.queue_free()
